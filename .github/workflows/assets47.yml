@@ -1,0 +1,46 @@
+name: Prepare verified Grompi 0.1.47 assets
+on:
+  push:
+    branches: [codex/grompi-0.1.47-assets]
+permissions:
+  contents: write
+jobs:
+  prepare:
+    if: github.repository == 'UmutPalabiyik/grompi-downloads'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the previous public packages
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.46/Grompi-0.1.46-mac-arm64.dmg" -o previous.dmg
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.46/Grompi-Setup-0.1.46.exe" -o previous.exe
+          echo "ea31b2fa6e2b1ff41145f35d7e7004edc8eb0ed4a19d417e939fb3acf788d5d3  previous.dmg" | sha256sum -c -
+          echo "0d7f9c9050197ae7e54f3080373b503c64577b752865c73ed3aa55c4ca6f62e3  previous.exe" | sha256sum -c -
+      - name: Reconstruct and verify the original release binaries
+        run: |
+          set -euo pipefail
+          python3 reconstruct.py
+          cp Grompi-Setup-0.1.47.exe Grompi-Setup.exe
+          cp Grompi-Portable-0.1.47.exe Grompi-Portable.exe
+          sha256sum -c SHA256SUMS.txt
+      - name: Attach verified missing files to draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases/498326571"
+          for name in Grompi-0.1.47-mac-arm64.dmg Grompi-Portable-0.1.47.exe Grompi-Portable.exe Grompi-Setup-0.1.47.exe Grompi-Setup.exe; do
+            gh api "$api" > current.json
+            jq -e '.tag_name == "v0.1.47" and .draft == true and .prerelease == false' current.json >/dev/null
+            digest="sha256:$(sha256sum "$name" | cut -d' ' -f1)"
+            if jq -e --arg name "$name" '.assets[] | select(.name==$name)' current.json >/dev/null; then
+              jq -e --arg name "$name" --arg digest "$digest" '.assets[]|select(.name==$name and .state=="uploaded" and .digest==$digest)' current.json >/dev/null
+            else
+              gh api --method POST -H "Content-Type: application/octet-stream" --input "$name" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/498326571/assets?name=$name" > response.json
+              jq -e --arg name "$name" --arg digest "$digest" 'select(.name==$name and .state=="uploaded" and .digest==$digest)|.name' response.json
+            fi
+          done
